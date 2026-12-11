@@ -95,6 +95,8 @@
 
   function applyDraft(draft) {
     headers = Array.isArray(draft.headers) && draft.headers.length ? [...draft.headers] : defaultHeaders();
+    // Keep every worksheet at least 16 columns wide, including imported sheets and restored drafts.
+    while (headers.length < DEFAULT_COLUMN_COUNT) headers.push("Column " + (headers.length + 1));
     // Upgrade the old untouched 3-column blank template without changing real imported data.
     const legacyBlankTemplate = headers.length === 3 &&
       headers.every((name, i) => name === "Column " + (i + 1)) &&
@@ -279,7 +281,7 @@
   function worksheetToDraft(sheet) {
     const matrix = sheet ? XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "", raw: false }) : [];
     if (!matrix.length) return { headers: defaultHeaders(), rows: [Array(DEFAULT_COLUMN_COUNT).fill("")], activeRow: 0, activeCol: 0 };
-    const width = Math.max(1, ...matrix.map(row => row.length));
+    const width = Math.max(DEFAULT_COLUMN_COUNT, 1, ...matrix.map(row => row.length));
     const importedHeaders = Array.from({ length: width }, (_, i) => {
       const value = matrix[0]?.[i];
       return value === undefined || value === "" ? "Column " + (i + 1) : String(value);
@@ -422,7 +424,7 @@
 
     // Convert spoken numbers first, preserving ordinary words and their spacing.
     const converted = convertSpokenNumbers(text);
-    const parts = converted.split(/(\\b(?:tab|next|space)\\b)/gi);
+    const parts = converted.split(/(\b(?:tab|next|space)\b)/gi);
     for (const part of parts) {
       if (!part) continue;
       const command = part.toLowerCase();
