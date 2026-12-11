@@ -370,7 +370,7 @@
     "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
     "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
     "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty",
-    "sixty", "seventy", "eighty", "ninety", "hundred", "and"
+    "sixty", "seventy", "eighty", "ninety", "hundred"
   ];
   const NUMBER_WORD_PATTERN = NUMBER_WORDS.join("|");
 
