@@ -208,9 +208,13 @@
           saveDraft();
         });
         input.addEventListener("keydown", event => {
-          if (event.key === "Tab" || event.key === "Enter") {
+          if (event.key === "Tab") {
             event.preventDefault();
-            moveNext();
+            moveNextColumn();
+          }
+          if (event.key === "Enter") {
+            event.preventDefault();
+            moveNextRow();
           }
           if (event.key === "ArrowDown" && rowIndex < rows.length - 1) {
             event.preventDefault(); focusCell(rowIndex + 1, colIndex);
@@ -250,7 +254,7 @@
     saveDraft();
   }
 
-  function moveNext() {
+  function moveNextColumn() {
     let nextRow = activeRow;
     let nextCol = activeCol + 1;
     if (nextCol >= headers.length) {
@@ -262,6 +266,15 @@
       renderGrid();
     }
     focusCell(nextRow, nextCol);
+  }
+
+  function moveNextRow() {
+    const nextRow = activeRow + 1;
+    if (nextRow >= rows.length) {
+      rows.push(Array(headers.length).fill(""));
+      renderGrid();
+    }
+    focusCell(nextRow, 0);
   }
 
   function addRow() {
@@ -428,7 +441,8 @@
     for (const part of parts) {
       if (!part) continue;
       const command = part.toLowerCase();
-      if (command === "tab" || command === "next") moveNext();
+      if (command === "tab") moveNextColumn();
+      else if (command === "next") moveNextRow();
       else if (command === "space") appendText(" ");
       else appendText(part);
     }
