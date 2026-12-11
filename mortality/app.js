@@ -1,0 +1,502 @@
+(() => {
+  "use strict";
+  const $ = id => document.getElementById(id);
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const DB_NAME = "mortality-voice-excel";
+  const DB_VERSION = 1;
+
+  let dbPromise;
+  let workbook = null;
+  let workbookBytes = null;
+  let activeSheet = "Sheet1";
+  let headers = ["Column 1", "Column 2", "Column 3"];
+  let rows = [Array(headers.length).fill("")];
+  let activeRow = 0;
+  let activeCol = 0;
+  let sheetDrafts = {};
+  let recognition = null;
+  let listening = false;
+  let manuallyStopped = false;
+  let restartTimer = null;
+  let deferredInstall = null;
+
+  function openDB() {
+    if (!("indexedDB" in window)) return Promise.resolve(null);
+    if (!dbPromise) dbPromise = new Promise(resolve => {
+      const request = indexedDB.open(DB_NAME, DB_VERSION);
+      request.onupgradeneeded = () => {
+        if (!request.result.objectStoreNames.contains("drafts")) request.result.createObjectStore("drafts");
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(null);
+    });
+    return dbPromise;
+  }
+
+  function currentDraft() {
+    return { headers: [...headers], rows: rows.map(row => [...row]), activeRow, activeCol };
+  }
+
+  async function saveDraft() {
+    sheetDrafts[activeSheet] = currentDraft();
+    $("saveStatus").textContent = "Saving draft…";
+    const db = await openDB();
+    if (!db) {
+      try {
+        localStorage.setItem("mortalityDraft", JSON.stringify({
+          activeSheet, sheetDrafts, workbookBytes: null
+        }));
+        $("saveStatus").textContent = "Draft saved in this browser";
+      } catch {
+        $("saveStatus").textContent = "Draft storage unavailable";
+      }
+      return;
+    }
+    await new Promise(resolve => {
+      const tx = db.transaction("drafts", "readwrite");
+      tx.objectStore("drafts").put({
+        activeSheet, sheetDrafts, workbookBytes
+      }, "current");
+      tx.oncomplete = resolve;
+      tx.onerror = resolve;
+    });
+    $("saveStatus").textContent = "Draft saved on this device";
+  }
+
+  async function restoreDraft() {
+    const db = await openDB();
+    let saved = null;
+    if (db) {
+      saved = await new Promise(resolve => {
+        const request = db.transaction("drafts", "readonly").objectStore("drafts").get("current");
+        request.onsuccess = () => resolve(request.result || null);
+        request.onerror = () => resolve(null);
+      });
+    } else {
+      try { saved = JSON.parse(localStorage.getItem("mortalityDraft") || "null"); } catch {}
+    }
+    if (!saved) return;
+    sheetDrafts = saved.sheetDrafts || {};
+    activeSheet = saved.activeSheet || "Sheet1";
+    workbookBytes = saved.workbookBytes || null;
+    if (workbookBytes && window.XLSX) {
+      try {
+        workbook = XLSX.read(workbookBytes, { type: "array" });
+        populateSheetSelector();
+      } catch { workbook = null; }
+    }
+    const draft = sheetDrafts[activeSheet];
+    if (draft) applyDraft(draft);
+    else if (workbook) loadSheet(activeSheet);
+    $("fileStatus").textContent = workbook ? "Recovered workbook and local draft." : "Recovered local draft.";
+  }
+
+  function applyDraft(draft) {
+    headers = Array.isArray(draft.headers) && draft.headers.length ? draft.headers : ["Column 1"];
+    rows = Array.isArray(draft.rows) && draft.rows.length
+      ? draft.rows.map(row => headers.map((_, i) => row[i] ?? ""))
+      : [Array(headers.length).fill("")];
+    activeRow = Math.max(0, Math.min(draft.activeRow || 0, rows.length - 1));
+    activeCol = Math.max(0, Math.min(draft.activeCol || 0, headers.length - 1));
+    renderGrid();
+  }
+
+  function setMessage(message, error = false) {
+    $("message").textContent = message;
+    $("message").style.color = error ? "#ff9aa8" : "#8fe0b9";
+  }
+
+  function populateSheetSelector() {
+    const select = $("sheetSelect");
+    select.innerHTML = "";
+    (workbook?.SheetNames || [activeSheet]).forEach(name => {
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = name;
+      select.appendChild(option);
+    });
+    select.value = activeSheet;
+    select.disabled = !workbook;
+  }
+
+  function updateMeta() {
+    $("sheetTitle").textContent = activeSheet;
+    $("sheetMeta").textContent = headers.length + " columns · " + rows.length + " rows";
+    $("rowCount").textContent = rows.length + (rows.length === 1 ? " row" : " rows");
+    $("selectionLabel").textContent = cellLabel(activeRow, activeCol) + " selected";
+  }
+
+  function columnName(index) {
+    let name = "";
+    let n = index + 1;
+    while (n > 0) {
+      const rem = (n - 1) % 26;
+      name = String.fromCharCode(65 + rem) + name;
+      n = Math.floor((n - 1) / 26);
+    }
+    return name;
+  }
+
+  function cellLabel(row, col) {
+    return columnName(col) + (row + 1);
+  }
+
+  function renderGrid() {
+    const head = $("dataGrid").querySelector("thead");
+    const body = $("dataGrid").querySelector("tbody");
+    head.replaceChildren();
+    body.replaceChildren();
+
+    const trHead = document.createElement("tr");
+    const corner = document.createElement("th");
+    corner.textContent = "#";
+    trHead.appendChild(corner);
+
+    headers.forEach((value, col) => {
+      const th = document.createElement("th");
+      const input = document.createElement("input");
+      input.value = value;
+      input.setAttribute("aria-label", "Column " + columnName(col) + " heading");
+      input.addEventListener("input", () => {
+        headers[col] = input.value;
+        updateMeta();
+        saveDraft();
+      });
+      th.appendChild(input);
+      trHead.appendChild(th);
+    });
+    head.appendChild(trHead);
+
+    rows.forEach((row, rowIndex) => {
+      const tr = document.createElement("tr");
+      const number = document.createElement("td");
+      const numberLabel = document.createElement("span");
+      numberLabel.className = "row-number";
+      numberLabel.textContent = String(rowIndex + 1);
+      number.appendChild(numberLabel);
+      tr.appendChild(number);
+
+      headers.forEach((_, colIndex) => {
+        const td = document.createElement("td");
+        const input = document.createElement("input");
+        input.type = "text";
+        input.value = row[colIndex] ?? "";
+        input.dataset.row = String(rowIndex);
+        input.dataset.col = String(colIndex);
+        input.setAttribute("aria-label", cellLabel(rowIndex, colIndex));
+
+        if (rowIndex === activeRow && colIndex === activeCol) input.classList.add("active-cell");
+
+        input.addEventListener("focus", () => {
+          activeRow = rowIndex;
+          activeCol = colIndex;
+          markActiveCell();
+          updateMeta();
+        });
+        input.addEventListener("input", () => {
+          rows[rowIndex][colIndex] = input.value;
+          saveDraft();
+        });
+        input.addEventListener("keydown", event => {
+          if (event.key === "Tab" || event.key === "Enter") {
+            event.preventDefault();
+            moveNext();
+          }
+          if (event.key === "ArrowDown" && rowIndex < rows.length - 1) {
+            event.preventDefault(); focusCell(rowIndex + 1, colIndex);
+          }
+          if (event.key === "ArrowUp" && rowIndex > 0) {
+            event.preventDefault(); focusCell(rowIndex - 1, colIndex);
+          }
+        });
+        td.appendChild(input);
+        tr.appendChild(td);
+      });
+      body.appendChild(tr);
+    });
+    updateMeta();
+    markActiveCell();
+  }
+
+  function markActiveCell() {
+    document.querySelectorAll("#dataGrid td input").forEach(input => {
+      input.classList.toggle("active-cell",
+        Number(input.dataset.row) === activeRow && Number(input.dataset.col) === activeCol);
+    });
+  }
+
+  function focusCell(row, col) {
+    activeRow = Math.max(0, Math.min(row, rows.length - 1));
+    activeCol = Math.max(0, Math.min(col, headers.length - 1));
+    markActiveCell();
+    updateMeta();
+    const input = document.querySelector(
+      '#dataGrid td input[data-row="' + activeRow + '"][data-col="' + activeCol + '"]'
+    );
+    if (input) {
+      input.focus({ preventScroll: true });
+      input.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+    saveDraft();
+  }
+
+  function moveNext() {
+    let nextRow = activeRow;
+    let nextCol = activeCol + 1;
+    if (nextCol >= headers.length) {
+      nextCol = 0;
+      nextRow += 1;
+    }
+    if (nextRow >= rows.length) {
+      rows.push(Array(headers.length).fill(""));
+      renderGrid();
+    }
+    focusCell(nextRow, nextCol);
+  }
+
+  function addRow() {
+    rows.push(Array(headers.length).fill(""));
+    renderGrid();
+    focusCell(rows.length - 1, 0);
+  }
+
+  function addColumn() {
+    const next = headers.length + 1;
+    headers.push("Column " + next);
+    rows.forEach(row => row.push(""));
+    renderGrid();
+    focusCell(activeRow, headers.length - 1);
+  }
+
+  function worksheetToDraft(sheet) {
+    const matrix = sheet ? XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "", raw: false }) : [];
+    if (!matrix.length) return { headers: ["Column 1", "Column 2", "Column 3"], rows: [Array(3).fill("")], activeRow: 0, activeCol: 0 };
+    const width = Math.max(1, ...matrix.map(row => row.length));
+    const importedHeaders = Array.from({ length: width }, (_, i) => {
+      const value = matrix[0]?.[i];
+      return value === undefined || value === "" ? "Column " + (i + 1) : String(value);
+    });
+    const dataRows = matrix.slice(1).map(row =>
+      Array.from({ length: width }, (_, i) => row[i] === undefined ? "" : String(row[i]))
+    );
+    return { headers: importedHeaders, rows: dataRows.length ? dataRows : [Array(width).fill("")], activeRow: 0, activeCol: 0 };
+  }
+
+  async function importWorkbook(file) {
+    if (!window.XLSX) {
+      setMessage("Excel library has not loaded. Check your internet connection and reload.", true);
+      return;
+    }
+    try {
+      workbookBytes = await file.arrayBuffer();
+      workbook = XLSX.read(workbookBytes, { type: "array", cellDates: true });
+      sheetDrafts = {};
+      activeSheet = workbook.SheetNames[0] || "Sheet1";
+      populateSheetSelector();
+      applyDraft(worksheetToDraft(workbook.Sheets[activeSheet]));
+      $("fileStatus").textContent = file.name + " · " + workbook.SheetNames.length + " worksheet(s)";
+      setMessage("Workbook imported. Dictation is ready.");
+      await saveDraft();
+    } catch (error) {
+      console.error(error);
+      setMessage("Could not open this file. Try a valid .xlsx, .xls or .csv file.", true);
+    }
+  }
+
+  function loadSheet(name) {
+    if (!workbook || !workbook.Sheets[name]) return;
+    activeSheet = name;
+    const draft = sheetDrafts[name] || worksheetToDraft(workbook.Sheets[name]);
+    applyDraft(draft);
+    $("sheetSelect").value = name;
+    $("fileStatus").textContent = workbook.SheetNames.length + " worksheet(s) · " + name + " active";
+    saveDraft();
+  }
+
+  function syncDraftsToWorkbook() {
+    if (!workbook) {
+      workbook = XLSX.utils.book_new();
+      activeSheet = "Sheet1";
+      workbook.SheetNames = [];
+    }
+    sheetDrafts[activeSheet] = currentDraft();
+    Object.entries(sheetDrafts).forEach(([name, draft]) => {
+      const sheet = XLSX.utils.aoa_to_sheet([draft.headers, ...draft.rows]);
+      if (workbook.SheetNames.includes(name)) workbook.Sheets[name] = sheet;
+      else XLSX.utils.book_append_sheet(workbook, sheet, name);
+    });
+    if (!workbook.SheetNames.length) {
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([headers, ...rows]), activeSheet);
+    }
+  }
+
+  function exportWorkbook() {
+    if (!window.XLSX) {
+      setMessage("Excel library did not load. Check your internet connection.", true);
+      return;
+    }
+    try {
+      syncDraftsToWorkbook();
+      const output = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
+      const blob = new Blob([output], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "Mortality_Records_" + new Date().toISOString().slice(0, 10) + ".xlsx";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      setMessage("Excel exported. Verify the downloaded workbook before use.");
+    } catch (error) {
+      console.error(error);
+      setMessage("Export failed. " + (error.message || ""), true);
+    }
+  }
+
+  function appendText(text) {
+    const value = text.trim();
+    if (!value) return;
+    const current = String(rows[activeRow][activeCol] ?? "");
+    const separator = current && !/\s$/.test(current) && !/^[,.;:!?)]/.test(value) ? " " : "";
+    rows[activeRow][activeCol] = current + separator + value;
+    const input = document.querySelector(
+      '#dataGrid td input[data-row="' + activeRow + '"][data-col="' + activeCol + '"]'
+    );
+    if (input) input.value = rows[activeRow][activeCol];
+    saveDraft();
+  }
+
+  function processSpeech(transcript) {
+    const text = transcript.trim();
+    if (!text) return;
+    $("transcript").textContent = text;
+    // Only the explicit words "tab" and "next" are navigation commands.
+    // Words such as "space" are ordinary dictated content.
+    const command = /\b(tab|next)\b/gi;
+    let last = 0;
+    let match;
+    while ((match = command.exec(text)) !== null) {
+      appendText(text.slice(last, match.index));
+      moveNext();
+      last = command.lastIndex;
+    }
+    appendText(text.slice(last));
+  }
+
+  function updateMic(on) {
+    listening = on;
+    $("micButton").classList.toggle("listening", on);
+    $("micSymbol").textContent = on ? "Ⅱ" : "●";
+    $("micLabel").textContent = on ? "Stop dictation" : "Start dictation";
+    $("micSub").textContent = on ? "Listening continuously" : "Tap once, then keep speaking";
+    $("micStatus").textContent = on ? "Listening…" : "Microphone off";
+    $("liveDot").parentElement.classList.toggle("on", on);
+  }
+
+  function setupRecognition() {
+    if (!SpeechRecognition) {
+      $("micButton").disabled = true;
+      $("micStatus").textContent = "Speech recognition is not supported here. Use Chrome on Android.";
+      return;
+    }
+    recognition = new SpeechRecognition();
+    recognition.lang = "en-IN";
+    recognition.continuous = true;
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+
+    recognition.onresult = event => {
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        if (event.results[i].isFinal) processSpeech(event.results[i][0].transcript);
+      }
+    };
+    recognition.onerror = event => {
+      const harmless = ["no-speech", "aborted"];
+      $("micStatus").textContent = harmless.includes(event.error)
+        ? "Listening…"
+        : "Speech service: " + event.error;
+    };
+    recognition.onend = () => {
+      if (listening && !manuallyStopped) {
+        clearTimeout(restartTimer);
+        restartTimer = setTimeout(() => {
+          if (listening && !manuallyStopped) {
+            try { recognition.start(); } catch {}
+          }
+        }, 350);
+      } else updateMic(false);
+    };
+  }
+
+  function startDictation() {
+    if (!recognition) setupRecognition();
+    if (!recognition) return;
+    manuallyStopped = false;
+    try {
+      recognition.start();
+      updateMic(true);
+    } catch (error) {
+      $("micStatus").textContent = "Microphone could not start. Tap again and check permission.";
+    }
+  }
+
+  function stopDictation() {
+    manuallyStopped = true;
+    listening = false;
+    clearTimeout(restartTimer);
+    try { recognition?.stop(); } catch {}
+    updateMic(false);
+  }
+
+  $("fileInput").addEventListener("change", event => {
+    const file = event.target.files?.[0];
+    if (file) importWorkbook(file);
+    event.target.value = "";
+  });
+  $("sheetSelect").addEventListener("change", event => loadSheet(event.target.value));
+  $("micButton").addEventListener("click", () => listening ? stopDictation() : startDictation());
+  $("addRowButton").addEventListener("click", addRow);
+  $("addColumnButton").addEventListener("click", addColumn);
+  $("exportButton").addEventListener("click", exportWorkbook);
+  $("newButton").addEventListener("click", () => {
+    stopDictation();
+    workbook = XLSX.utils.book_new();
+    workbookBytes = null;
+    sheetDrafts = {};
+    activeSheet = "Sheet1";
+    headers = ["Column 1", "Column 2", "Column 3"];
+    rows = [Array(headers.length).fill("")];
+    activeRow = 0;
+    activeCol = 0;
+    populateSheetSelector();
+    $("sheetSelect").disabled = true;
+    $("fileStatus").textContent = "New blank workbook";
+    renderGrid();
+    saveDraft();
+    setMessage("Blank worksheet ready.");
+  });
+
+  window.addEventListener("beforeinstallprompt", event => {
+    event.preventDefault();
+    deferredInstall = event;
+    $("installButton").hidden = false;
+  });
+  $("installButton").addEventListener("click", async () => {
+    if (!deferredInstall) return;
+    deferredInstall.prompt();
+    await deferredInstall.userChoice;
+    deferredInstall = null;
+    $("installButton").hidden = true;
+  });
+
+  async function init() {
+    renderGrid();
+    setupRecognition();
+    await restoreDraft();
+    if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
+      navigator.serviceWorker.register("./sw.js").catch(error => console.warn("Service worker", error));
+    }
+  }
+  init();
+})();
