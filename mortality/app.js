@@ -464,7 +464,14 @@
       if (!part) continue;
       const command = part.toLowerCase();
       if (command === "tab") moveNextColumn();
-      else if (command === "next") moveNextRow();
+      else if (command === "next") {
+        moveNextRow();
+        // Reset the browser speech session after each row transition.
+        // onend will reconnect automatically while dictation remains enabled.
+        if (listening && recognition && recognitionRunning) {
+          try { recognition.stop(); } catch {}
+        }
+      }
       else if (command === "space") appendText(" ");
       else appendText(part);
     }
