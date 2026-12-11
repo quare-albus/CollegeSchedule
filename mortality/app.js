@@ -455,8 +455,10 @@
     if (!text) return;
     $("transcript").textContent = text;
 
-    // Convert spoken numbers first, preserving ordinary words and their spacing.
-    const converted = convertSpokenNumbers(text);
+    // "tag" and "tap" are common speech-recognition substitutions for "tab".
+    const commandReady = text.replace(/\b(tag|tap)\b/gi, "tab");
+    // Convert spoken numbers while preserving ordinary words and spacing.
+    const converted = convertSpokenNumbers(commandReady);
     const parts = converted.split(/(\b(?:tab|next|space)\b)/gi);
     for (const part of parts) {
       if (!part) continue;
