@@ -9,7 +9,9 @@
   let workbook = null;
   let workbookBytes = null;
   let activeSheet = "Sheet1";
-  let headers = ["Column 1", "Column 2", "Column 3"];
+  const DEFAULT_COLUMN_COUNT = 16;
+  const defaultHeaders = () => Array.from({ length: DEFAULT_COLUMN_COUNT }, (_, i) => "Column " + (i + 1));
+  let headers = defaultHeaders();
   let rows = [Array(headers.length).fill("")];
   let activeRow = 0;
   let activeCol = 0;
@@ -92,7 +94,13 @@
   }
 
   function applyDraft(draft) {
-    headers = Array.isArray(draft.headers) && draft.headers.length ? draft.headers : ["Column 1"];
+    headers = Array.isArray(draft.headers) && draft.headers.length ? [...draft.headers] : defaultHeaders();
+    // Upgrade the old untouched 3-column blank template without changing real imported data.
+    const legacyBlankTemplate = headers.length === 3 &&
+      headers.every((name, i) => name === "Column " + (i + 1)) &&
+      Array.isArray(draft.rows) &&
+      draft.rows.every(row => row.every(cell => String(cell ?? "") === ""));
+    if (legacyBlankTemplate) headers = defaultHeaders();
     rows = Array.isArray(draft.rows) && draft.rows.length
       ? draft.rows.map(row => headers.map((_, i) => row[i] ?? ""))
       : [Array(headers.length).fill("")];
@@ -270,7 +278,7 @@
 
   function worksheetToDraft(sheet) {
     const matrix = sheet ? XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "", raw: false }) : [];
-    if (!matrix.length) return { headers: ["Column 1", "Column 2", "Column 3"], rows: [Array(3).fill("")], activeRow: 0, activeCol: 0 };
+    if (!matrix.length) return { headers: defaultHeaders(), rows: [Array(DEFAULT_COLUMN_COUNT).fill("")], activeRow: 0, activeCol: 0 };
     const width = Math.max(1, ...matrix.map(row => row.length));
     const importedHeaders = Array.from({ length: width }, (_, i) => {
       const value = matrix[0]?.[i];
@@ -505,7 +513,7 @@
     workbookBytes = null;
     sheetDrafts = {};
     activeSheet = "Sheet1";
-    headers = ["Column 1", "Column 2", "Column 3"];
+    headers = defaultHeaders();
     rows = [Array(headers.length).fill("")];
     activeRow = 0;
     activeCol = 0;
