@@ -1,4 +1,4 @@
-const CACHE = "mortality-voice-excel-v1-00-03";
+const CACHE = "mortality-voice-excel-v1-00-04";
 const ASSETS = ["./", "./index.html", "./styles.css", "./app.js", "./manifest.json", "./icon.svg"];
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(ASSETS)));
