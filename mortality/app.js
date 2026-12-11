@@ -10,7 +10,24 @@
   let workbookBytes = null;
   let activeSheet = "Sheet1";
   const DEFAULT_COLUMN_COUNT = 16;
-  const defaultHeaders = () => Array.from({ length: DEFAULT_COLUMN_COUNT }, (_, i) => "Column " + (i + 1));
+  const defaultHeaders = () => [
+    "Age (years)",
+    "Sex",
+    "Residence",
+    "Date of admission (ddmmyyyy)",
+    "Time of admission (hhmm)",
+    "Date of death (ddmmyyyy)",
+    "Time of death (hhmm)",
+    "Admitting ward / department",
+    "Mode of admission",
+    "Presenting symptoms at admission – select all that apply",
+    "Pre-existing comorbidities – select all that apply",
+    "ICD-10 code – Immediate cause 1(a)",
+    "ICD-10 code – Antecedent cause 1(b)",
+    "ICD-10 code – Underlying cause 1(c)",
+    "ICD-10 code – Other significant / contributory conditions 2",
+    ""
+  ];
   let headers = defaultHeaders();
   let rows = [Array(headers.length).fill("")];
   let activeRow = 0;
@@ -95,14 +112,15 @@
 
   function applyDraft(draft) {
     headers = Array.isArray(draft.headers) && draft.headers.length ? [...draft.headers] : defaultHeaders();
-    // Keep every worksheet at least 16 columns wide, including imported sheets and restored drafts.
-    while (headers.length < DEFAULT_COLUMN_COUNT) headers.push("Column " + (headers.length + 1));
-    // Upgrade the old untouched 3-column blank template without changing real imported data.
-    const legacyBlankTemplate = headers.length === 3 &&
-      headers.every((name, i) => name === "Column " + (i + 1)) &&
-      Array.isArray(draft.rows) &&
+    // Blank templates always start with the mortality data headings. Preserve real imported sheets.
+    const hasNoEnteredData = Array.isArray(draft.rows) &&
       draft.rows.every(row => row.every(cell => String(cell ?? "") === ""));
-    if (legacyBlankTemplate) headers = defaultHeaders();
+    const isGenericBlankTemplate = headers.every((name, i) =>
+      name === "" || name === "Column " + (i + 1)
+    );
+    if (hasNoEnteredData && isGenericBlankTemplate) headers = defaultHeaders();
+    // Keep every worksheet at least 16 columns wide, including imported sheets and restored drafts.
+    while (headers.length < DEFAULT_COLUMN_COUNT) headers.push("");
     rows = Array.isArray(draft.rows) && draft.rows.length
       ? draft.rows.map(row => headers.map((_, i) => row[i] ?? ""))
       : [Array(headers.length).fill("")];
