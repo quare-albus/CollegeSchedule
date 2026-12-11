@@ -36,6 +36,7 @@
   let recognition = null;
   let listening = false;
   let manuallyStopped = false;
+  let recognitionRunning = false;
   let restartTimer = null;
   let deferredInstall = null;
 
@@ -470,8 +471,9 @@
     listening = on;
     $("micButton").classList.toggle("listening", on);
     $("micSymbol").textContent = on ? "Ⅱ" : "●";
-    $("micLabel").textContent = on ? "Stop dictation" : "Start dictation";
-    $("micSub").textContent = on ? "Listening continuously" : "Tap once, then keep speaking";
+    $("micLabel").textContent = on ? "Pause dictation" : "Resume dictation";
+    $("micSub").textContent = on ? "Tap to pause · tap again to resume" : "Paused · tap to resume";
+    $("micButton").setAttribute("aria-label", on ? "Pause dictation" : "Resume dictation");
     $("micStatus").textContent = on ? "Listening…" : "Microphone off";
     $("liveDot").parentElement.classList.toggle("on", on);
   }
@@ -491,6 +493,7 @@
     recognition.maxAlternatives = 1;
 
     recognition.onstart = () => {
+      recognitionRunning = true;
       if (listening && !manuallyStopped) $("micStatus").textContent = "Listening for speech…";
     };
     recognition.onspeechstart = () => {
@@ -523,16 +526,26 @@
         "network": "Speech service network error · reconnecting…",
         "language-not-supported": "English (India) recognition unavailable"
       };
+      const fatal = ["not-allowed", "service-not-allowed", "audio-capture", "language-not-supported"];
+      if (fatal.includes(event.error)) {
+        listening = false;
+        manuallyStopped = true;
+        clearTimeout(restartTimer);
+        updateMic(false);
+      }
       $("micStatus").textContent = messages[event.error] || ("Speech error: " + event.error);
     };
     recognition.onend = () => {
+      recognitionRunning = false;
       if (listening && !manuallyStopped) {
         $("micStatus").textContent = "Reconnecting speech recognition…";
         clearTimeout(restartTimer);
         restartTimer = setTimeout(() => {
           if (listening && !manuallyStopped) {
             try { recognition.start(); }
-            catch { $("micStatus").textContent = "Could not restart · tap Stop, then Start dictation"; }
+            catch {
+              $("micStatus").textContent = "Waiting to reconnect · tap Pause, then Resume if needed";
+            }
           }
         }, 700);
       } else updateMic(false);
@@ -543,11 +556,19 @@
     if (!recognition) setupRecognition();
     if (!recognition) return;
     manuallyStopped = false;
+    listening = true;
+    updateMic(true);
+    // If the previous session is still closing, onend will start the new one.
+    if (recognitionRunning) {
+      $("micStatus").textContent = "Resuming after pause…";
+      return;
+    }
     try {
       recognition.start();
-      updateMic(true);
     } catch (error) {
-      $("micStatus").textContent = "Microphone could not start. Tap again and check permission.";
+      // InvalidStateError commonly means Chrome is still closing the previous session.
+      // Keep the requested listening state; onend will retry when it is safe.
+      $("micStatus").textContent = "Starting speech recognition…";
     }
   }
 
