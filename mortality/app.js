@@ -485,28 +485,56 @@
     recognition = new SpeechRecognition();
     recognition.lang = "en-IN";
     recognition.continuous = true;
-    recognition.interimResults = false;
+    // Show interim recognition feedback, but only write final results into cells.
+    // This avoids duplicate text when Chrome revises an in-progress phrase.
+    recognition.interimResults = true;
     recognition.maxAlternatives = 1;
 
+    recognition.onstart = () => {
+      if (listening && !manuallyStopped) $("micStatus").textContent = "Listening for speech…";
+    };
+    recognition.onspeechstart = () => {
+      if (listening) $("micStatus").textContent = "Speech detected · recognising…";
+    };
+    recognition.onspeechend = () => {
+      if (listening) $("micStatus").textContent = "Processing speech…";
+    };
     recognition.onresult = event => {
+      let interim = "";
       for (let i = event.resultIndex; i < event.results.length; i++) {
-        if (event.results[i].isFinal) processSpeech(event.results[i][0].transcript);
+        const phrase = event.results[i][0].transcript;
+        if (event.results[i].isFinal) processSpeech(phrase);
+        else interim += phrase;
+      }
+      if (interim.trim()) {
+        $("transcript").textContent = "Recognising: " + interim.trim();
+        $("micStatus").textContent = "Speech detected · recognising…";
+      } else if (listening) {
+        $("micStatus").textContent = "Listening for speech…";
       }
     };
     recognition.onerror = event => {
-      const harmless = ["no-speech", "aborted"];
-      $("micStatus").textContent = harmless.includes(event.error)
-        ? "Listening…"
-        : "Speech service: " + event.error;
+      const messages = {
+        "no-speech": "No speech detected · still listening",
+        "aborted": "Recognition paused · reconnecting…",
+        "audio-capture": "Microphone unavailable · check device input",
+        "not-allowed": "Microphone permission denied",
+        "service-not-allowed": "Speech service blocked by browser",
+        "network": "Speech service network error · reconnecting…",
+        "language-not-supported": "English (India) recognition unavailable"
+      };
+      $("micStatus").textContent = messages[event.error] || ("Speech error: " + event.error);
     };
     recognition.onend = () => {
       if (listening && !manuallyStopped) {
+        $("micStatus").textContent = "Reconnecting speech recognition…";
         clearTimeout(restartTimer);
         restartTimer = setTimeout(() => {
           if (listening && !manuallyStopped) {
-            try { recognition.start(); } catch {}
+            try { recognition.start(); }
+            catch { $("micStatus").textContent = "Could not restart · tap Stop, then Start dictation"; }
           }
-        }, 350);
+        }, 700);
       } else updateMic(false);
     };
   }
