@@ -355,11 +355,10 @@
   }
 
   function appendText(text) {
-    const value = text.trim();
-    if (!value) return;
-    const current = String(rows[activeRow][activeCol] ?? "");
-    const separator = current && !/\s$/.test(current) && !/^[,.;:!?)]/.test(value) ? " " : "";
-    rows[activeRow][activeCol] = current + separator + value;
+    // Preserve exactly what the recognizer heard. Never add an automatic
+    // separator between recognition results; say "space" when one is needed.
+    if (!text) return;
+    rows[activeRow][activeCol] = String(rows[activeRow][activeCol] ?? "") + text;
     const input = document.querySelector(
       '#dataGrid td input[data-row="' + activeRow + '"][data-col="' + activeCol + '"]'
     );
@@ -367,21 +366,62 @@
     saveDraft();
   }
 
+  const NUMBER_WORDS = [
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+    "seventeen", "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty",
+    "sixty", "seventy", "eighty", "ninety", "hundred", "and"
+  ];
+  const NUMBER_WORD_PATTERN = NUMBER_WORDS.join("|");
+
+  function numberWordsToDigits(phrase) {
+    const small = {
+      zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6,
+      seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
+      thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17,
+      eighteen: 18, nineteen: 19
+    };
+    const tens = {
+      twenty: 20, thirty: 30, forty: 40, fifty: 50,
+      sixty: 60, seventy: 70, eighty: 80, ninety: 90
+    };
+    const words = phrase.toLowerCase().replace(/-/g, " ").split(/\s+/).filter(Boolean);
+    let total = 0;
+    let current = 0;
+    for (const word of words) {
+      if (word === "and") continue;
+      if (Object.prototype.hasOwnProperty.call(small, word)) current += small[word];
+      else if (Object.prototype.hasOwnProperty.call(tens, word)) current += tens[word];
+      else if (word === "hundred") current = (current || 1) * 100;
+    }
+    total += current;
+    return String(total);
+  }
+
+  function convertSpokenNumbers(text) {
+    const numberRun = new RegExp(
+      "\\b(?:" + NUMBER_WORD_PATTERN + ")(?:[\\s-]+(?:(?:and)[\\s-]+)?(?:" +
+      NUMBER_WORD_PATTERN + "))*\\b",
+      "gi"
+    );
+    return text.replace(numberRun, phrase => numberWordsToDigits(phrase));
+  }
+
   function processSpeech(transcript) {
     const text = transcript.trim();
     if (!text) return;
     $("transcript").textContent = text;
-    // Only the explicit words "tab" and "next" are navigation commands.
-    // Words such as "space" are ordinary dictated content.
-    const command = /\b(tab|next)\b/gi;
-    let last = 0;
-    let match;
-    while ((match = command.exec(text)) !== null) {
-      appendText(text.slice(last, match.index));
-      moveNext();
-      last = command.lastIndex;
+
+    // Convert spoken numbers first, preserving ordinary words and their spacing.
+    const converted = convertSpokenNumbers(text);
+    const parts = converted.split(/(\\b(?:tab|next|space)\\b)/gi);
+    for (const part of parts) {
+      if (!part) continue;
+      const command = part.toLowerCase();
+      if (command === "tab" || command === "next") moveNext();
+      else if (command === "space") appendText(" ");
+      else appendText(part);
     }
-    appendText(text.slice(last));
   }
 
   function updateMic(on) {
