@@ -39,6 +39,7 @@
   let recognitionRunning = false;
   let restartTimer = null;
   let deferredInstall = null;
+  let shiftKeyAlone = false;
 
   function openDB() {
     if (!("indexedDB" in window)) return Promise.resolve(null);
@@ -587,6 +588,26 @@
   });
   $("sheetSelect").addEventListener("change", event => loadSheet(event.target.value));
   $("micButton").addEventListener("click", () => listening ? stopDictation() : startDictation());
+
+  // Press and release Shift by itself to toggle dictation. If another key is
+  // pressed while Shift is held (e.g. for capital letters), do not toggle.
+  window.addEventListener("keydown", event => {
+    if (event.key === "Shift" && !event.repeat && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      shiftKeyAlone = true;
+    } else if (event.key !== "Shift" && shiftKeyAlone) {
+      shiftKeyAlone = false;
+    }
+  }, true);
+  window.addEventListener("keyup", event => {
+    if (event.key !== "Shift") return;
+    const shouldToggle = shiftKeyAlone;
+    shiftKeyAlone = false;
+    if (shouldToggle) {
+      if (listening) stopDictation();
+      else startDictation();
+    }
+  }, true);
+  window.addEventListener("blur", () => { shiftKeyAlone = false; });
   $("addRowButton").addEventListener("click", addRow);
   $("addColumnButton").addEventListener("click", addColumn);
   $("exportButton").addEventListener("click", exportWorkbook);
